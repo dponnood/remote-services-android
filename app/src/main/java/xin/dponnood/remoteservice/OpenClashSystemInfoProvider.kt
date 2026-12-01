@@ -17,7 +17,6 @@ import xin.dponnood.remoteservice.core.network.HttpOpenClashApiTransport
 import xin.dponnood.remoteservice.core.network.OpenClashApiException
 import xin.dponnood.remoteservice.core.network.OpenClashConfig
 import xin.dponnood.remoteservice.core.network.OpenClashConnectionSnapshot
-import xin.dponnood.remoteservice.core.network.OpenClashProxy
 import xin.dponnood.remoteservice.core.network.OpenClashProxySnapshot
 import xin.dponnood.remoteservice.core.network.OpenClashProxySelector
 import xin.dponnood.remoteservice.core.network.OpenClashProxyDelayTester
@@ -167,8 +166,6 @@ internal class OpenClashSystemInfoProvider(
         val groups = proxies?.groups.orEmpty()
         val selectedGroup = groups.firstOrNull { !it.now.isNullOrBlank() }
             ?.let { group -> "${group.name}：${group.now}" }
-        val proxyGroupNames = groups.mapTo(hashSetOf(), OpenClashProxy::name)
-        val proxyNames = proxies?.proxies.orEmpty().mapTo(hashSetOf(), OpenClashProxy::name)
         val snapshot = OpenClashDashboardSnapshot(
             running = controller?.running,
             version = version?.version,
@@ -193,9 +190,7 @@ internal class OpenClashSystemInfoProvider(
                             name = group.name,
                             currentNode = group.now,
                             candidates = it,
-                            nodeCandidates = it.filter { candidate ->
-                                candidate in proxyNames && candidate !in proxyGroupNames
-                            },
+                            nodeCandidates = proxies?.latencyNodeNames(group).orEmpty(),
                         )
                     }
                 },
@@ -438,6 +433,7 @@ internal class OpenClashSystemInfoProvider(
     override suspend fun testNodeGroupLatency(
         service: ServiceConfig,
         groupName: String,
+        nodesOnly: Boolean,
     ): OpenClashNodeGroupLatencyResult {
         if (service.serviceType != ServiceType.OPENCLASH) {
             return OpenClashNodeGroupLatencyResult.Failure("当前服务不是 OpenClash")
@@ -494,20 +490,20 @@ internal class OpenClashSystemInfoProvider(
             if (!freshGroup.type.equals("Selector", ignoreCase = true)) {
                 return OpenClashNodeGroupLatencyResult.Failure("该代理组不支持节点快速测速")
             }
-            val strategyGroupNames = proxySnapshot.groups.mapTo(hashSetOf(), OpenClashProxy::name)
-            val knownProxyNames = proxySnapshot.proxies.mapTo(hashSetOf(), OpenClashProxy::name)
-            val nodeNames = freshGroup.all.asSequence()
-                .filter(String::isNotBlank)
-                .distinct()
-                .filter { it in knownProxyNames && it !in strategyGroupNames }
-                .toSet()
+            val nodeNames = proxySnapshot.latencyNodeNames(freshGroup).toSet()
             if (nodeNames.isEmpty()) {
                 return OpenClashNodeGroupLatencyResult.Failure("当前分组没有可测速的节点")
             }
 
-            // This is one native Mihomo group request; the router runs the member checks together.
-            val delays = OpenClashProxyGroupDelayTester(transport).testGroupDelay(groupName)
-                .filterKeys(nodeNames::contains)
+            val tester = OpenClashProxyGroupDelayTester(transport)
+            val delays = if (nodesOnly) {
+                tester.testOnlyNodes(proxySnapshot, freshGroup)
+                    ?: return OpenClashNodeGroupLatencyResult.Failure(
+                        "当前配置没有仅包含全部目标节点的原生测速分组或代理提供者，请打开节点分组使用本组快速测速",
+                    )
+            } else {
+                tester.testGroupDelay(groupName).filterKeys(nodeNames::contains)
+            }
             logRepository?.append(
                 LogLevel.INFO,
                 "OPENCLASH_GROUP_QUICK_TESTED",
@@ -610,8 +606,7 @@ internal class OpenClashSystemInfoProvider(
         val repository = logRepository ?: return
         val now = System.currentTimeMillis()
         val key = "$serviceId|$route"
-        val previous = lastSuccessLogAt.put(key, now)
-        if (previous != null && now - previous < SUCCESS_LOG_INTERVAL_MS) return
+        if (!lastSuccessLogAt.claimLogInterval(key, now, SUCCESS_LOG_INTERVAL_MS)) return
         repository.append(
             LogLevel.INFO,
             "OPENCLASH_STATUS_READ",

@@ -147,6 +147,17 @@ class SystemDashboardTest {
     }
 
     @Test
+    fun iStoreCanAddRootStorageCardWhenTheRouterReturnsUsage() {
+        val snapshot = SystemInfoSnapshot(storageUsedBytes = 1024L, storageTotalBytes = 4096L)
+        val storage = DashboardCardModel.catalogue(snapshot, ServiceType.ISTORE)
+            .single { it.model.id == DashboardCardId.STORAGE }
+        assertTrue(storage.addable)
+        assertEquals(DashboardCardStatus.READY, storage.model.status)
+        assertTrue(storage.model.detail.orEmpty().contains("根分区"))
+        assertTrue(storage.model.detail.orEmpty().contains("25%"))
+    }
+
+    @Test
     fun openClashManagementCatalogueIncludesFineGrainedApiMetrics() {
         val catalogue = DashboardCardModel.catalogue(
             SystemInfoSnapshot(

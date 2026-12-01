@@ -275,6 +275,9 @@ internal class UbusSystemInfoReader(
         fun snapshot(): SystemInfoSnapshot? {
             if (board == null && info == null) return null
             val release = board?.optJSONObject("release")
+            val root = info?.optJSONObject("root")
+            val totalRootBytes = root?.kibibytesAsBytes("total")?.takeIf { it > 0L }
+            val usedRootBytes = root?.kibibytesAsBytes("used")?.takeIf { totalRootBytes != null && it <= totalRootBytes }
             val memory = info?.optJSONObject("memory")
             val totalMemory = memory?.numberAsLong("total")
             val freeMemory = memory?.numberAsLong("free")
@@ -304,8 +307,8 @@ internal class UbusSystemInfoReader(
                 cpuTemperatureCelsius = null,
                 memoryUsedBytes = usedMemory,
                 memoryTotalBytes = totalMemory?.takeIf { it > 0 },
-                storageUsedBytes = null,
-                storageTotalBytes = null,
+                storageUsedBytes = usedRootBytes,
+                storageTotalBytes = totalRootBytes,
                 uptimeMillis = uptimeSeconds?.takeIf { it >= 0L && it <= Long.MAX_VALUE / 1_000L }
                     ?.times(1_000L),
                 rxBytesPerSecond = null,
@@ -315,9 +318,9 @@ internal class UbusSystemInfoReader(
                 memoryBufferedBytes = memory?.numberAsLong("buffered")?.takeIf { it >= 0L },
                 swapUsedBytes = usedSwap,
                 swapTotalBytes = totalSwap?.takeIf { it >= 0L },
-                loadAverage1 = load?.finiteNonNegativeFloat(0),
-                loadAverage5 = load?.finiteNonNegativeFloat(1),
-                loadAverage15 = load?.finiteNonNegativeFloat(2),
+                loadAverage1 = load?.loadAverageAt(0),
+                loadAverage5 = load?.loadAverageAt(1),
+                loadAverage15 = load?.loadAverageAt(2),
             )
         }
     }
@@ -355,10 +358,15 @@ internal class UbusSystemInfoReader(
             }
         }
 
-        private fun JSONArray.finiteNonNegativeFloat(index: Int): Float? {
-            if (index !in 0 until length()) return null
-            val value = optDouble(index, Double.NaN)
-            return value.takeIf { it.isFinite() && it >= 0.0 }?.toFloat()
+        private fun JSONObject.kibibytesAsBytes(key: String): Long? =
+            numberAsLong(key)?.takeIf { it in 0..Long.MAX_VALUE / 1024 }?.times(1024L)
+
+        private fun JSONArray.loadAverageAt(index: Int): Float? {
+            val raw = opt(index) as? Number ?: return null
+            val value = raw.toDouble().takeIf { it.isFinite() && it >= 0.0 } ?: return null
+            // procd serializes Linux sysinfo.loads as unsigned Q16 integers.
+            // Preserve fractional readings from adapters already reporting normalized averages.
+            return if (value % 1.0 == 0.0) (value / 65_536.0).toFloat() else value.toFloat()
         }
     }
 }

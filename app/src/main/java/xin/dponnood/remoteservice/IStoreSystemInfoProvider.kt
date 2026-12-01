@@ -415,6 +415,8 @@ internal class IStoreSystemInfoProvider(
         private fun hasAnyMetric(snapshot: SystemInfoSnapshot): Boolean =
             snapshot.hostname != null || snapshot.model != null || snapshot.osName != null ||
                 snapshot.firmware != null || snapshot.kernel != null || snapshot.memoryTotalBytes != null ||
-                snapshot.uptimeMillis != null || snapshot.docker != null
+                snapshot.uptimeMillis != null || snapshot.storageUsedBytes != null ||
+                snapshot.loadAverage1 != null || snapshot.loadAverage5 != null || snapshot.loadAverage15 != null ||
+                snapshot.docker != null
     }
 }

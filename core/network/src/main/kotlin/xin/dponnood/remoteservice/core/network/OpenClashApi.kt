@@ -24,6 +24,7 @@ object OpenClashApiPaths {
     const val VERSION = "/version"
     const val CONFIGS = "/configs"
     const val PROXIES = "/proxies"
+    const val PROVIDERS = "/providers/proxies"
     const val CONNECTIONS = "/connections"
     const val TRAFFIC = "/traffic"
 
@@ -37,6 +38,11 @@ object OpenClashApiPaths {
         val encodedGroup = encodeComponent(groupName)
         val encodedUrl = encodeComponent(url)
         return "/group/$encodedGroup/delay?url=$encodedUrl&timeout=$timeoutMs"
+    }
+
+    fun provider(name: String): String {
+        require(name.isNotBlank() && name != "." && name != "..")
+        return "$PROVIDERS/${encodeComponent(name)}"
     }
 
     private fun encodeComponent(value: String): String =
@@ -93,6 +99,20 @@ data class OpenClashProxySnapshot(
                 proxy.type.equals("Fallback", ignoreCase = true) ||
                 proxy.type.equals("LoadBalance", ignoreCase = true)
         }
+
+    private val nonNodeNames by lazy {
+        val names = groups.mapTo(hashSetOf(), OpenClashProxy::name)
+        proxies.filter { it.type?.lowercase(Locale.ROOT) in NON_NODE_TYPES }
+            .mapTo(names, OpenClashProxy::name)
+    }
+
+    /** A selector lists subscription-provider members even when /proxies has no top-level entry for them. */
+    fun latencyNodeNames(group: OpenClashProxy): List<String> =
+        group.all.filter { it.isNotBlank() && it !in nonNodeNames }.distinct()
+
+    private companion object {
+        val NON_NODE_TYPES = setOf("direct", "reject", "rejectdrop", "pass", "compatible", "dns")
+    }
 }
 
 /** Connection metadata nested under a Mihomo `/connections` item. */
@@ -276,6 +296,58 @@ class OpenClashProxyDelayTester(
 class OpenClashProxyGroupDelayTester(
     private val transport: OpenClashApiTransport,
 ) {
+    /** Send a single native probe whose membership exactly matches the manual group's leaf nodes. */
+    suspend fun testOnlyNodes(snapshot: OpenClashProxySnapshot, manual: OpenClashProxy): Map<String, Int>? {
+        val nodes = snapshot.latencyNodeNames(manual).toSet()
+        if (nodes.isEmpty()) return null
+        val pureGroup = (sequenceOf(manual) + snapshot.groups.asSequence()).firstOrNull { group ->
+            group.type.equals("Selector", ignoreCase = true) &&
+                group.all.size == nodes.size && group.all.toSet() == nodes
+        }
+        if (pureGroup != null) return testGroupDelay(pureGroup.name).filterKeys(nodes::contains)
+
+        val providerPayload = try {
+            transport.get(OpenClashApiPaths.PROVIDERS)
+        } catch (failure: OpenClashApiException) {
+            if (failure.statusCode == 404) return null
+            throw failure
+        }
+        val providers = JSONObject(providerPayload).getJSONObject("providers")
+        for (name in providers.keys()) {
+            val provider = providers.optJSONObject(name) ?: continue
+            val testUrl = provider.optString("testUrl")
+            if (!isHttpUrl(testUrl) || name.isBlank() || name == "." || name == "..") continue
+            val previous = providerHistory(provider, nodes, testUrl) ?: continue
+            val path = OpenClashApiPaths.provider(name)
+            transport.get("$path/healthcheck")
+            val updated = JSONObject(transport.get(path))
+            val latest = providerHistory(updated, nodes, testUrl) ?: return emptyMap()
+            return latest.mapNotNull { (node, history) ->
+                val timestamp = history?.optString("time").orEmpty()
+                val delay = history?.optInt("delay", -1) ?: -1
+                if (timestamp.isNotBlank() && timestamp != previous[node]?.optString("time") &&
+                    delay in 0..65_535
+                ) node to delay else null
+            }.toMap()
+        }
+        return null
+    }
+
+    private fun providerHistory(provider: JSONObject, nodes: Set<String>, testUrl: String): Map<String, JSONObject?>? {
+        val proxies = provider.optJSONArray("proxies") ?: return null
+        if (proxies.length() != nodes.size) return null
+        val history = mutableMapOf<String, JSONObject?>()
+        for (i in 0 until proxies.length()) {
+            val proxy = proxies.optJSONObject(i) ?: return null
+            val name = proxy.optString("name")
+            if (name !in nodes || name in history) return null
+            val samples = proxy.optJSONObject("extra")?.optJSONObject(testUrl)?.optJSONArray("history")
+                ?: proxy.optJSONArray("history")
+            history[name] = samples?.optJSONObject(samples.length() - 1)
+        }
+        return history
+    }
+
     suspend fun testGroupDelay(
         groupName: String,
         url: String = OpenClashProxyDelayTester.DEFAULT_TEST_URL,
@@ -326,7 +398,10 @@ class HttpOpenClashApiTransport(
             }
         try {
             connection.connectTimeout = connectTimeoutMs
-            connection.readTimeout = readTimeoutMs
+            // Provider health checks run on the controller in bounded batches.
+            connection.readTimeout = if (path.startsWith("${OpenClashApiPaths.PROVIDERS}/") &&
+                path.endsWith("/healthcheck")
+            ) maxOf(readTimeoutMs, 90_000) else readTimeoutMs
             connection.instanceFollowRedirects = false
             connection.useCaches = false
             connection.requestMethod = "GET"
@@ -408,7 +483,8 @@ class HttpOpenClashApiTransport(
 
     private fun readBounded(connection: HttpURLConnection, path: String): String {
         return connection.inputStream.use { input ->
-            readUtf8Bounded(input, maxBytes = MAX_RESPONSE_BYTES, path = path)
+            val limit = if (path == OpenClashApiPaths.PROVIDERS) 2 * MAX_RESPONSE_BYTES else MAX_RESPONSE_BYTES
+            readUtf8Bounded(input, maxBytes = limit, path = path)
         }
     }
 

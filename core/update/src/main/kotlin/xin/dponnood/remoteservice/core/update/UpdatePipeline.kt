@@ -42,6 +42,7 @@ enum class UpdateErrorCode {
     APK_HASH_MISMATCH,
     APK_PACKAGE_MISMATCH,
     APK_VERSION_NOT_NEWER,
+    APK_VERSION_MISMATCH,
     APK_SIGNATURE_MISMATCH,
     APK_PARSE_FAILED,
     INSTALL_PERMISSION_REQUIRED,
@@ -465,11 +466,10 @@ class ApkVerifier(
                 throw UpdateException.Verification(UpdateErrorCode.APK_PACKAGE_MISMATCH, "APK package mismatch")
             }
             val version = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) packageInfo.longVersionCode else @Suppress("DEPRECATION") packageInfo.versionCode.toLong()
-            val current = currentVersionCode()
-            if (version <= current) throw UpdateException.Verification(UpdateErrorCode.APK_VERSION_NOT_NEWER, "APK is not newer")
+            verifyVersionCode(version, currentVersionCode(), info.versionCode)
             val signers = apkSignatures(packageInfo)
             val expected = info.signingCertificateSha256.lowercase(Locale.US)
-            val currentSigners = currentSignatures().map(::signatureSha256)
+            val currentSigners = apkSignatures(installedPackageInfo())
             if (expected !in signers || expected !in currentSigners) {
                 throw UpdateException.Verification(UpdateErrorCode.APK_SIGNATURE_MISMATCH, "APK signing certificate mismatch")
             }
@@ -477,15 +477,11 @@ class ApkVerifier(
     }
 
     private fun archivePackageInfo(file: File): PackageInfo? {
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES.toLong()
-        } else {
-            @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES.toLong()
-        }
+        val flags = signingQueryFlags(Build.VERSION.SDK_INT)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.packageManager.getPackageArchiveInfo(file.absolutePath, PackageManager.PackageInfoFlags.of(flags))
+            context.packageManager.getPackageArchiveInfo(file.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
         } else {
-            @Suppress("DEPRECATION") context.packageManager.getPackageArchiveInfo(file.absolutePath, flags.toInt())
+            @Suppress("DEPRECATION") context.packageManager.getPackageArchiveInfo(file.absolutePath, flags)
         }
     }
 
@@ -497,20 +493,13 @@ class ApkVerifier(
         return packageInfo.signatures?.map(::signatureSha256)?.toSet().orEmpty()
     }
 
-    private fun currentSignatures(): List<Signature> {
-        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    PackageManager.GET_SIGNING_CERTIFICATES.toLong()
-                } else {
-                    @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES.toLong()
-                },
-            ))
+    private fun installedPackageInfo(): PackageInfo {
+        val flags = signingQueryFlags(Build.VERSION.SDK_INT)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
         } else {
-            @Suppress("DEPRECATION") context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            @Suppress("DEPRECATION") context.packageManager.getPackageInfo(context.packageName, flags)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return info.signingInfo?.apkContentsSigners?.toList().orEmpty()
-        @Suppress("DEPRECATION") return info.signatures?.toList().orEmpty()
     }
 
     private fun currentVersionCode(): Long {
@@ -519,6 +508,22 @@ class ApkVerifier(
     }
 
     companion object {
+        @Suppress("DEPRECATION")
+        internal fun signingQueryFlags(sdk: Int): Int = if (sdk >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+
+        internal fun verifyVersionCode(archive: Long, installed: Long, advertised: Long) {
+            if (archive <= installed) {
+                throw UpdateException.Verification(UpdateErrorCode.APK_VERSION_NOT_NEWER, "安装包版本未高于当前版本")
+            }
+            if (archive != advertised) {
+                throw UpdateException.Verification(UpdateErrorCode.APK_VERSION_MISMATCH, "安装包版本号与更新清单不一致")
+            }
+        }
+
         fun signatureSha256(signature: Signature): String = MessageDigest.getInstance("SHA-256")
             .digest(signature.toByteArray()).joinToString("") { "%02x".format(it) }
     }

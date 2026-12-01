@@ -251,18 +251,19 @@ data class DashboardCardModel(
                 ServiceType.OPENCLASH_PANEL -> openClashIds.toSet()
                 ServiceType.DOCKER -> dockerIds.toSet()
                 else -> systemIds.filterNot { it in setOf(
-                    DashboardCardId.CPU, DashboardCardId.TEMPERATURE, DashboardCardId.STORAGE,
+                    DashboardCardId.CPU, DashboardCardId.TEMPERATURE,
                     DashboardCardId.NETWORK,
                 ) }.toSet()
             }
             return ids.mapNotNull { id ->
                 val model = models[id] ?: loadingCard(id) ?: return@mapNotNull null
-                val addable = id in supported
+                val addable = id in supported &&
+                    (id != DashboardCardId.STORAGE || model.status == DashboardCardStatus.READY)
                 val explanation = when {
                     !addable -> when (id) {
                         DashboardCardId.CPU -> "标准 system.info 提供负载，不提供 CPU 百分比"
                         DashboardCardId.TEMPERATURE -> "当前接口不提供 CPU / SoC 温度"
-                        DashboardCardId.STORAGE -> "当前接口不提供磁盘容量统计"
+                        DashboardCardId.STORAGE -> "当前设备尚未返回根分区容量"
                         DashboardCardId.NETWORK -> "当前接口不提供网卡实时速率"
                         else -> "此服务的数据接口暂不支持"
                     }
@@ -725,6 +726,7 @@ fun interface OpenClashNodeGroupLatencyTester {
     suspend fun testNodeGroupLatency(
         service: ServiceConfig,
         groupName: String,
+        nodesOnly: Boolean,
     ): OpenClashNodeGroupLatencyResult
 }
 
@@ -850,7 +852,7 @@ private fun storageText(used: Long?, total: Long?): String =
 
 private fun storageDetail(used: Long?, total: Long?): String =
     if (used != null && total != null && total > 0L) {
-        "已使用 ${(used.toDouble() / total.toDouble() * 100).roundToInt().coerceIn(0, 100)}%"
+        "根分区 / · 已使用 ${(used.toDouble() / total.toDouble() * 100).roundToInt().coerceIn(0, 100)}%"
     } else {
         "数据源未提供"
     }

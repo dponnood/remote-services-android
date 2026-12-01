@@ -437,7 +437,7 @@ fun ServicesScreen(
         }
     }
 
-    fun testOpenClashGroupQuickTest(group: OpenClashProxyGroup, label: String) {
+    fun testOpenClashGroupQuickTest(group: OpenClashProxyGroup, label: String, nodesOnly: Boolean = false) {
         val service = selectedService?.config ?: return
         val tester = openClashNodeGroupLatencyTester ?: return
         val nodeNames = group.distinctNodeCandidates()
@@ -468,6 +468,7 @@ fun ServicesScreen(
                 val result = tester.testNodeGroupLatency(
                     service = service,
                     groupName = group.name,
+                    nodesOnly = nodesOnly,
                 )
                 if (selectedServiceIdState.value != service.id) {
                     throw CancellationException("Selected service changed")
@@ -547,7 +548,7 @@ fun ServicesScreen(
             nodeSwitchFeedback = "未找到手动选择分组，无法调用 OpenClash 原生总测速"
             return
         }
-        testOpenClashGroupQuickTest(manualGroup, "总测速")
+        testOpenClashGroupQuickTest(manualGroup, "总测速", nodesOnly = true)
     }
 
     fun cancelOpenClashNodeBatch() {

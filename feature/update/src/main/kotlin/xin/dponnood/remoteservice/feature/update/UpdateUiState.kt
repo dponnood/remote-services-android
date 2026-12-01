@@ -2,6 +2,8 @@ package xin.dponnood.remoteservice.feature.update
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -112,9 +114,10 @@ class UpdateCoordinator(
                         totalBytes = progress.totalBytes,
                     )
                 }
-                val verification = verifier.verify(file, info)
-                verification.getOrThrow()
-                val launch = installer.launch(file, info.apkSizeBytes)
+                val launch = withContext(Dispatchers.IO) {
+                    verifier.verify(file, info).getOrThrow()
+                    installer.launch(file, info.apkSizeBytes)
+                }
                 if (launch is InstallLaunchResult.Failed) throw launch.error
                 stateFlow.value = stateFlow.value.copy(downloading = false, installResult = launch)
                 Result.success(launch)

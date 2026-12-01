@@ -90,6 +90,24 @@ class UbusSystemInfoReaderTest {
     }
 
     @Test
+    fun decodesProcdFixedPointLoadsAndRootPartitionKibibytes() = runBlocking {
+        val transport = RecordingTransport { _, _, body ->
+            val request = JSONObject(body)
+            val info = JSONObject()
+                .put("load", JSONArray().put(32768).put(65536).put(81920))
+                .put("root", JSONObject().put("used", 1024).put("total", 4096))
+            val payload = if (request.getJSONArray("params").getString(2) == "info") info else JSONObject()
+            rpcReply(request.getInt("id"), payload = payload)
+        }
+        val snapshot = (UbusSystemInfoReader(transport).read(ORIGIN, SESSION) as UbusReadResult.Success).snapshot
+        assertEquals(0.50f, snapshot.loadAverage1!!, 0f)
+        assertEquals(1.00f, snapshot.loadAverage5!!, 0f)
+        assertEquals(1.25f, snapshot.loadAverage15!!, 0f)
+        assertEquals(1_048_576L, snapshot.storageUsedBytes)
+        assertEquals(4_194_304L, snapshot.storageTotalBytes)
+    }
+
+    @Test
     fun fallsBackToUbusWhenPreferredEndpointFails() = runBlocking {
         val transport = RecordingTransport { url, _, body ->
             if (url.endsWith("/cgi-bin/luci/admin/ubus")) {

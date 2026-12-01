@@ -205,6 +205,65 @@ class OpenClashApiTest {
     }
 
     @Test
+    fun latencyCandidatesPreserveProviderOnlyNodesAndExcludeStrategiesAndBuiltinOutbounds() {
+        val snapshot = OpenClashJsonParser.parseProxies(
+            """{"proxies":{
+                "Manual":{"type":"Selector","all":["provider-only","static","provider-only","Nested","DIRECT","drop",""]},
+                "static":{"type":"Shadowsocks"},
+                "Nested":{"type":"URLTest","all":["provider-only"]},
+                "DIRECT":{"type":"Direct"},
+                "drop":{"type":"RejectDrop"}
+            }}""",
+        )
+
+        val group = snapshot.groups.single { it.name == "Manual" }
+        assertEquals(listOf("provider-only", "static"), snapshot.latencyNodeNames(group))
+    }
+
+    @Test
+    fun totalTestUsesAnExactPureSelectorInsteadOfProbingNestedStrategies() = runTest {
+        val manual = OpenClashProxy("手动选择", "Selector", all = listOf("auto", "a", "b"))
+        val auto = OpenClashProxy("auto", "URLTest", all = listOf("a", "b"))
+        val pure = OpenClashProxy("pure", "Selector", all = listOf("b", "a"))
+        val snapshot = OpenClashProxySnapshot(listOf(manual, auto, pure))
+        val path = OpenClashApiPaths.groupDelay("pure", OpenClashProxyDelayTester.DEFAULT_TEST_URL, 5000)
+        val transport = RecordingTransport(mapOf(path to """{"a":15,"b":28}"""))
+
+        assertEquals(mapOf("a" to 15, "b" to 28), OpenClashProxyGroupDelayTester(transport).testOnlyNodes(snapshot, manual))
+        assertEquals(listOf(path), transport.paths)
+    }
+
+    @Test
+    fun totalTestUsesOneMatchingProviderAndDiscardsStaleDelay() = runTest {
+        val manual = OpenClashProxy("手动选择", "Selector", all = listOf("DIRECT", "a", "b"))
+        val snapshot = OpenClashProxySnapshot(listOf(manual, OpenClashProxy("DIRECT", "Direct")))
+        val baseline = """{"testUrl":"https://example.test","proxies":[
+            {"name":"a","history":[{"time":"old","delay":22}]},
+            {"name":"b","history":[{"time":"old","delay":12}]}]}"""
+        val current = baseline.replace("""{"time":"old","delay":22}""", """{"time":"new","delay":40}""")
+        val path = OpenClashApiPaths.provider("subscription/A")
+        val transport = RecordingTransport(mapOf(
+            OpenClashApiPaths.PROVIDERS to """{"providers":{"subscription/A":$baseline}}""",
+            "$path/healthcheck" to "",
+            path to current,
+        ))
+
+        assertEquals(mapOf("a" to 40), OpenClashProxyGroupDelayTester(transport).testOnlyNodes(snapshot, manual))
+        assertEquals(listOf(OpenClashApiPaths.PROVIDERS, "$path/healthcheck", path), transport.paths)
+    }
+
+    @Test
+    fun totalTestWithoutExactCoverageIssuesNoProbe() = runTest {
+        val manual = OpenClashProxy("手动选择", "Selector", all = listOf("DIRECT", "a"))
+        val snapshot = OpenClashProxySnapshot(listOf(manual, OpenClashProxy("DIRECT", "Direct")))
+        val transport = RecordingTransport(mapOf(OpenClashApiPaths.PROVIDERS to
+            """{"providers":{"mixed":{"testUrl":"https://example.test","proxies":[{"name":"a"},{"name":"extra"}]}}}"""))
+
+        assertNull(OpenClashProxyGroupDelayTester(transport).testOnlyNodes(snapshot, manual))
+        assertEquals(listOf(OpenClashApiPaths.PROVIDERS), transport.paths)
+    }
+
+    @Test
     fun groupDelayTesterUsesNativeGroupQuickTestAndReturnsAllNodeDelays() = runTest {
         val path = OpenClashApiPaths.groupDelay(
             groupName = "手动选择/A",
